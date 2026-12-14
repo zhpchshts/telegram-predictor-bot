@@ -106,12 +106,18 @@ def test_resolver_returns_regular_user_from_exact_request() -> None:
             peer=types.PeerUser(user_id=456),
             users=[
                 types.User(
+                    id=999,
+                    access_hash=2,
+                    username="UnrelatedUser",
+                    first_name="Другой пользователь",
+                ),
+                types.User(
                     id=456,
                     access_hash=1,
                     username="CanonicalName",
                     first_name="Имя",
                     last_name="Фамилия",
-                )
+                ),
             ],
         )
     )

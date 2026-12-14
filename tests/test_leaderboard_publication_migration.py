@@ -71,7 +71,10 @@ def test_migration_preserves_publication_messages_and_adds_snapshot_schema(
         ).fetchone()
         stored = connection.execute(
             """
-            SELECT publication.publication_type, message.telegram_message_id
+            SELECT publication.publication_type, message.telegram_message_id,
+                   publication.delivery_status, publication.desired_revision,
+                   publication.settled_revision, message.content_hash,
+                   message.content_text
             FROM contest_publications AS publication
             JOIN contest_publication_messages AS message
                 ON message.publication_id = publication.id
@@ -83,7 +86,7 @@ def test_migration_preserves_publication_messages_and_adds_snapshot_schema(
 
     assert "'leaderboard_snapshot'" in str(table_sql)
     assert snapshot_table is not None
-    assert stored == ("match_result", 99)
+    assert stored == ("match_result", 99, "published", 1, 1, "hash", "text")
     assert foreign_key_errors == []
 
 

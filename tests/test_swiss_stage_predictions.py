@@ -743,7 +743,7 @@ def test_partial_champions_league_prediction_scores_and_counts_but_is_not_comple
         (ALICE_ID, "Алиса", "alice", 11),
         (BOB_ID, "Боб", "bob", 12),
     ):
-        save_swiss_stage_prediction(
+        saved = save_swiss_stage_prediction(
             database_path=database_path,
             telegram_chat_id=CHAT_ID,
             contest_id=contest_id,
@@ -755,6 +755,7 @@ def test_partial_champions_league_prediction_scores_and_counts_but_is_not_comple
             elimination_team_ids=list(candidate_ids[8 : 8 + elimination_count]),
             now_utc=OPEN_TIME,
         )
+        assert saved.is_complete is (user_id == BOB_ID)
 
     before_result = get_contest_details(
         database_path=database_path,
@@ -795,6 +796,11 @@ def test_partial_champions_league_prediction_scores_and_counts_but_is_not_comple
     assert scored_by_username["bob"].total_points == 28
     assert scored_by_username["bob"].swiss_stage_prediction_count == 1
     assert scored_by_username["bob"].calculated_predictions_count == 1
+    assert scored.swiss_stage_prediction.prediction is not None
+    assert scored.swiss_stage_prediction.prediction.is_complete is False
+    alice_history = scored_by_username["alice"].swiss_stage_prediction_history
+    assert alice_history is not None
+    assert alice_history.prediction.is_complete is False
     assert scored.swiss_stage_prediction.score_breakdown == (
         contest_service.SwissStageScoreBreakdown(
             correct_direct_count=8,

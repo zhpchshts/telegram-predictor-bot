@@ -260,7 +260,10 @@ def test_finished_score_with_inconsistent_winner_becomes_conflict() -> None:
     assert batch.conflicts[0].code == "invalid_finished_score"
 
 
-def test_parser_rejects_ambiguous_leg_orientation_and_duplicate_ids() -> None:
+@pytest.mark.parametrize("include_duplicate", [False, True])
+def test_parser_rejects_ambiguous_leg_orientation_and_duplicate_ids(
+    include_duplicate: bool,
+) -> None:
     first = _match(
         401,
         stage="SEMI_FINALS",
@@ -291,17 +294,25 @@ def test_parser_rejects_ambiguous_leg_orientation_and_duplicate_ids() -> None:
 
     snapshot = group_football_data_knockout(
         parse_football_data_matches(
-            _payload([first, same_orientation, duplicate]),
+            _payload(
+                [first, same_orientation, duplicate]
+                if include_duplicate
+                else [first, same_orientation]
+            ),
             season_start_year=2026,
         )
     )
 
     assert snapshot.two_legged_ties == ()
     assert {conflict.code for conflict in snapshot.conflicts} == {
-        "duplicate_external_match",
+        "duplicate_external_match"
+        if include_duplicate
+        else "invalid_two_legged_orientation",
     }
-    # The duplicate ID removes match 401. Match 402 remains safely pending.
-    assert [item.external_match_id for item in snapshot.pending_matches] == ["402"]
+    # Only the duplicate-ID case removes match 401 and leaves match 402 pending.
+    assert [item.external_match_id for item in snapshot.pending_matches] == (
+        ["402"] if include_duplicate else []
+    )
 
 
 def test_parser_rejects_team_repeated_across_pairs_in_same_round() -> None:

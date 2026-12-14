@@ -2,23 +2,33 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from app.database import create_connection, initialize_database
 from app.team_store import resolve_team_ids
 
 
-def test_team_resolution_preserves_oldest_casefold_match(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("original", "duplicate", "requested"),
+    [("Alpha", "alpha", "ALPHA"), ("Straße", "STRASSE", "strasse")],
+)
+def test_team_resolution_preserves_oldest_casefold_match(
+    tmp_path: Path, original: str, duplicate: str, requested: str
+) -> None:
     database_path = tmp_path / "predictor.db"
     initialize_database(database_path)
 
     with create_connection(database_path) as connection:
         oldest_id = int(
-            connection.execute("INSERT INTO teams (name) VALUES ('Alpha')").lastrowid
+            connection.execute(
+                "INSERT INTO teams (name) VALUES (?)", (original,)
+            ).lastrowid
         )
-        connection.execute("INSERT INTO teams (name) VALUES ('alpha')")
+        connection.execute("INSERT INTO teams (name) VALUES (?)", (duplicate,))
 
         resolved_ids = resolve_team_ids(
             connection,
-            team_names=("ALPHA", "Beta", "beta"),
+            team_names=(requested, "Beta", "beta"),
         )
 
         beta_row = connection.execute(

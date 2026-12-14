@@ -221,8 +221,20 @@ def test_migration_is_additive_preserves_rows_and_is_idempotent(
     assert tie["first_team_id"] is None
     assert tie["resolution_method"] is None
     assert match["leg_number"] is None
+    assert (
+        match["home_score_final"],
+        match["away_score_final"],
+        match["status"],
+        match["starts_at_utc"],
+    ) == (2, 1, "finished", "2026-06-01T12:00:00Z")
     assert shared_match["shared_tie_id"] is None
     assert shared_match["version"] == 4
+    assert (
+        shared_match["home_score_final"],
+        shared_match["away_score_final"],
+        shared_match["advancing_team_id"],
+        shared_match["status"],
+    ) == (2, 1, 1, "finished")
     assert event["shared_tie_id"] is None
     assert objects == {"idx_ties_stage_id", "ties_insert_audit"}
     assert health == "ok"

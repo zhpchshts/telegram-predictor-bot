@@ -35,6 +35,7 @@ def test_audit_ui_has_central_russian_labels_for_every_event_type() -> None:
     registry_end = source.index("const AUDIT_ROLE_LABELS", registry_start)
     registry = source[registry_start:registry_end]
     expected_labels = {
+        AuditEventType.CHAT_SETTINGS_UPDATED: "Изменён текст кнопки",
         AuditEventType.CONTEST_CREATED: "Создан конкурс",
         AuditEventType.CONTEST_UPDATED: "Изменены настройки конкурса",
         AuditEventType.CONTEST_FINISHED: "Конкурс завершён",
@@ -46,6 +47,10 @@ def test_audit_ui_has_central_russian_labels_for_every_event_type() -> None:
         AuditEventType.MATCH_RESULT_CHANGED: "Изменён результат матча",
         AuditEventType.CONTEST_CHAMPION_SET: "Указан чемпион",
         AuditEventType.CONTEST_CHAMPION_CHANGED: "Изменён чемпион",
+        AuditEventType.TOURNAMENT_TEAMS_UPDATED: "Изменены команды турнира",
+        AuditEventType.SWISS_STAGE_SETTINGS_UPDATED: "Изменены настройки этапа турнира",
+        AuditEventType.SWISS_STAGE_RESULT_SET: "Внесены итоги этапа турнира",
+        AuditEventType.SWISS_STAGE_RESULT_CHANGED: "Исправлены итоги этапа турнира",
         AuditEventType.INTERMEDIATE_LEADERBOARD_PUBLICATION_REQUESTED: (
             "Запрошена публикация промежуточного рейтинга"
         ),
@@ -53,9 +58,13 @@ def test_audit_ui_has_central_russian_labels_for_every_event_type() -> None:
         AuditEventType.SUPERMODERATOR_REVOKED: ("Отозвана роль супермодератора"),
     }
 
-    for event_type, label in expected_labels.items():
-        assert f"{event_type.value}:" in registry
-        assert f'label: "{label}"' in registry
+    assert set(expected_labels) == set(AuditEventType)
+    actual_labels = dict(
+        re.findall(r'([a-z_]+): Object\.freeze\(\{\s*label: "([^"]+)"', registry)
+    )
+    assert actual_labels == {
+        event_type.value: label for event_type, label in expected_labels.items()
+    }
     assert 'telegram_admin: "Администратор Telegram"' in source
     assert 'supermoderator: "Супермодератор"' in source
     assert 'participant: "Участник"' in source

@@ -15,6 +15,17 @@ from app.tma_auth import (
 
 BOT_TOKEN = "123456789:test-token"
 
+# Synthetic protocol vector: HMAC-SHA256(WebAppData, BOT_TOKEN), then
+# HMAC-SHA256(secret, the literal sorted data-check string). Keep this signature
+# independent of calculate_init_data_hash so a broken signer cannot bless itself.
+SIGNED_FIELDS = {
+    "auth_date": "1700000000",
+    "query_id": "AAEAAAE",
+    "start_param": "test-launch",
+    "user": '{"id":123,"first_name":"Eugene"}',
+    "hash": "882b4d6498294f6f5e0540757686c9a71b01a7889dd3ab65c700c6ab6e21fe1b",
+}
+
 
 def build_signed_init_data(fields: dict[str, str]) -> str:
     signed_fields = fields.copy()
@@ -23,6 +34,66 @@ def build_signed_init_data(fields: dict[str, str]) -> str:
         bot_token=BOT_TOKEN,
     )
     return urlencode(signed_fields)
+
+
+def test_validate_telegram_init_data_accepts_independent_protocol_vector() -> None:
+    validated = validate_telegram_init_data(
+        urlencode(SIGNED_FIELDS), bot_token=BOT_TOKEN, now=1_700_000_060
+    )
+
+    assert validated.auth_date == 1_700_000_000
+    assert validated.user == {"id": 123, "first_name": "Eugene"}
+    assert validated.start_param == "test-launch"
+
+
+@pytest.mark.parametrize(
+    ("field", "replacement"),
+    [
+        ("user", '{"id":456,"first_name":"Eugene"}'),
+        ("auth_date", "1700000060"),
+        ("start_param", "another-chat-launch"),
+        ("query_id", "another-query"),
+    ],
+)
+def test_validate_telegram_init_data_rejects_changed_signed_fields(
+    field: str, replacement: str
+) -> None:
+    fields = {**SIGNED_FIELDS, field: replacement}
+
+    with pytest.raises(TelegramInitDataError, match="init_data hash is invalid"):
+        validate_telegram_init_data(
+            urlencode(fields), bot_token=BOT_TOKEN, now=1_700_000_060
+        )
+
+
+def test_validate_telegram_init_data_rejects_another_bot_token() -> None:
+    with pytest.raises(TelegramInitDataError, match="init_data hash is invalid"):
+        validate_telegram_init_data(
+            urlencode(SIGNED_FIELDS),
+            bot_token="987654321:another-test-token",
+            now=1_700_000_060,
+        )
+
+
+@pytest.mark.parametrize("age_seconds", [86_399, 86_400, 86_401])
+def test_validate_telegram_init_data_default_lifetime_is_24_hours(
+    age_seconds: int,
+) -> None:
+    # The current contract accepts the exact expiry second.
+    if age_seconds <= 86_400:
+        validated = validate_telegram_init_data(
+            urlencode(SIGNED_FIELDS),
+            bot_token=BOT_TOKEN,
+            now=1_700_000_000 + age_seconds,
+        )
+        assert validated.user["id"] == 123
+    else:
+        with pytest.raises(TelegramInitDataError, match="init_data is expired"):
+            validate_telegram_init_data(
+                urlencode(SIGNED_FIELDS),
+                bot_token=BOT_TOKEN,
+                now=1_700_000_000 + age_seconds,
+            )
 
 
 def test_parse_init_data_rejects_empty_value() -> None:
@@ -161,3 +232,14 @@ def test_validate_telegram_init_data_rejects_invalid_user_json() -> None:
             bot_token=BOT_TOKEN,
             now=auth_date + 60,
         )
+
+
+@pytest.mark.parametrize("payload", ["[]", "null", "123", '"text"'])
+@pytest.mark.parametrize("field", ["user", "chat"])
+def test_validate_telegram_init_data_rejects_valid_json_that_is_not_an_object(
+    field: str, payload: str
+) -> None:
+    init_data = build_signed_init_data({"auth_date": "1700000000", field: payload})
+
+    with pytest.raises(TelegramInitDataError, match=f"{field} must be a JSON object"):
+        validate_telegram_init_data(init_data, bot_token=BOT_TOKEN, now=1_700_000_060)

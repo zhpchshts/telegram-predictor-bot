@@ -126,6 +126,9 @@ def test_migration_is_idempotent_and_does_not_backfill_historical_rows(
         database_path, "shared_tournament_external_sources"
     )
     with sqlite3.connect(database_path) as connection:
+        assert connection.execute(
+            "SELECT id, competition_id, name, position, stage_type FROM stages"
+        ).fetchall() == [(1, 10, "Исторический раунд", 1, "knockout")]
         assert (
             connection.execute("SELECT stage_key FROM stages WHERE id = 1").fetchone()[
                 0

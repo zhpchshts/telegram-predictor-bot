@@ -7,6 +7,7 @@ import pytest
 
 from app.audit_service import AuditActor, AuditActorRole
 from app.contest_service import (
+    LeaderboardTiebreakMetrics,
     PredictionUnavailableError,
     TwoLeggedTiePredictionUnavailableError,
     create_two_legged_tie,
@@ -355,6 +356,10 @@ def test_extra_time_decides_tie_without_changing_second_leg_score_points(
     assert saved.result.aggregate_second_team_score == 2
 
     with create_connection(database_path) as connection:
+        stored_score = connection.execute(
+            "SELECT home_score_final, away_score_final FROM matches WHERE id = ?",
+            (tie.second_leg_match_id,),
+        ).fetchone()
         points = connection.execute(
             """
             SELECT points
@@ -366,6 +371,7 @@ def test_extra_time_decides_tie_without_changing_second_leg_score_points(
             """,
             (tie.second_leg_match_id,),
         ).fetchone()["points"]
+    assert tuple(stored_score) == (2, 1)
     assert int(points) == 3
 
 
@@ -650,6 +656,7 @@ def test_maximum_is_seven_and_tie_point_is_not_duplicated_in_match_history(
     ).leaderboard[0]
     assert entry.total_points == 7
     assert entry.calculated_predictions_count == 3
+    assert entry.tiebreak_metrics.drawn_advancing_team_count == 0
     assert [
         item.prediction_score.total_points for item in entry.prediction_history
     ] == [
@@ -663,6 +670,111 @@ def test_maximum_is_seven_and_tie_point_is_not_duplicated_in_match_history(
         )
         for item in entry.prediction_history
     )
+
+
+def test_two_legged_draw_prediction_does_not_break_equal_participant_scores(
+    tmp_path: Path,
+) -> None:
+    database_path = tmp_path / "predictor.db"
+    contest, tie, first_team_id, _ = _create_tie(database_path)
+    participants = {f"User {user_id}": user_id for user_id in (7101, 7102)}
+    for user_id in participants.values():
+        _save_match_prediction(
+            database_path,
+            contest_id=contest.id,
+            match_id=tie.first_leg_match_id,
+            home_score=0,
+            away_score=2,
+            user_id=user_id,
+        )
+        _save_match_prediction(
+            database_path,
+            contest_id=contest.id,
+            match_id=tie.second_leg_match_id,
+            home_score=1,
+            away_score=0,
+            user_id=user_id,
+        )
+        _save_tie_prediction(
+            database_path,
+            contest_id=contest.id,
+            tie_id=tie.id,
+            team_id=first_team_id,
+            user_id=user_id,
+        )
+    initial = get_contest_details(
+        database_path=database_path,
+        telegram_chat_id=TELEGRAM_CHAT_ID,
+        contest_id=contest.id,
+        now_utc=BEFORE_FIRST_LEG,
+    ).leaderboard
+    initial_order = [entry.participant_name for entry in initial]
+    assert set(initial_order) == set(participants)
+    assert [entry.total_points for entry in initial] == [0, 0]
+
+    # Both first-leg forecasts will be wrong. Give the initially second participant
+    # a draw, so an accidental tie-break advantage must change the order regardless
+    # of which participant the contest's deterministic draw selected first.
+    _save_match_prediction(
+        database_path,
+        contest_id=contest.id,
+        match_id=tie.first_leg_match_id,
+        home_score=0,
+        away_score=0,
+        user_id=participants[initial_order[1]],
+    )
+    _save_match_result(
+        database_path,
+        contest_id=contest.id,
+        match_id=tie.first_leg_match_id,
+        home_score=1,
+        away_score=0,
+        now_utc=AT_FIRST_LEG,
+    )
+    _save_match_result(
+        database_path,
+        contest_id=contest.id,
+        match_id=tie.second_leg_match_id,
+        home_score=1,
+        away_score=0,
+        now_utc=AT_SECOND_LEG,
+    )
+    save_two_legged_tie_result(
+        database_path=database_path,
+        telegram_chat_id=TELEGRAM_CHAT_ID,
+        contest_id=contest.id,
+        tie_id=tie.id,
+        telegram_user_id=ADMIN_USER_ID,
+        first_name="Admin",
+        last_name=None,
+        username="admin",
+        advancing_team_id=first_team_id,
+        second_leg_extra_time_home_score=0,
+        second_leg_extra_time_away_score=1,
+        audit_actor=AUDIT_ACTOR,
+        now_utc=AT_SECOND_LEG,
+    )
+    scored = get_contest_details(
+        database_path=database_path,
+        telegram_chat_id=TELEGRAM_CHAT_ID,
+        contest_id=contest.id,
+        now_utc=AT_SECOND_LEG,
+    ).leaderboard
+
+    assert [entry.total_points for entry in scored] == [4, 4]
+    assert [entry.calculated_predictions_count for entry in scored] == [3, 3]
+    assert [(entry.place, entry.participant_name) for entry in scored] == list(
+        enumerate(initial_order, start=1)
+    )
+    assert [entry.tiebreak_metrics for entry in scored] == [
+        LeaderboardTiebreakMetrics(
+            exact_score_count=1,
+            goal_difference_count=0,
+            outcome_count=0,
+            drawn_advancing_team_count=0,
+            correct_champion_count=0,
+        )
+    ] * 2
 
 
 def test_legacy_single_match_keeps_advancing_team_scoring(tmp_path: Path) -> None:

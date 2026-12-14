@@ -35,9 +35,14 @@ def _check_values(connection, table: str, column: str) -> set[str]:
 def test_template_catalog_has_one_consistent_key_set() -> None:
     expected_keys = {template.key for template in TOURNAMENT_TEMPLATES}
 
+    assert expected_keys == {
+        "world_cup_2026",
+        "the_international_2026",
+        "champions_league_2026_27",
+    }
     assert set(TOURNAMENT_TEMPLATES_BY_KEY) == expected_keys
     assert SUPPORTED_TEMPLATE_KEYS == expected_keys
-    assert CREATABLE_TEMPLATE_KEYS <= SUPPORTED_TEMPLATE_KEYS
+    assert CREATABLE_TEMPLATE_KEYS == {"champions_league_2026_27"}
     assert {option["key"] for option in CONTEST_TEMPLATE_OPTIONS} == expected_keys
     assert len(CONTEST_TEMPLATE_OPTIONS) == len(expected_keys)
 

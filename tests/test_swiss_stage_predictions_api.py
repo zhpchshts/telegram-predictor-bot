@@ -7,6 +7,7 @@ import time
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
+import pytest
 
 from app.database import database_connection, initialize_database
 from app.main import create_app
@@ -375,9 +376,11 @@ def test_general_stage_api_counts_partial_and_clears_selection_until_deadline(
     )
 
 
+@pytest.mark.parametrize("partial", [False, True], ids=["complete", "partial"])
 def test_general_stage_api_keeps_partial_predictions_private_and_serializes_breakdown(
     monkeypatch,
     tmp_path: Path,
+    partial: bool,
 ) -> None:
     database_path = tmp_path / "predictor.db"
     initialize_database(database_path)
@@ -400,17 +403,14 @@ def test_general_stage_api_keeps_partial_predictions_private_and_serializes_brea
         f"/api/tma/contests/{contest_id}/swiss-stage-prediction",
         headers=alice_headers,
         json={
-            "direct_team_ids": team_ids[:8],
-            "elimination_team_ids": team_ids[8:20],
+            "direct_team_ids": team_ids[:1] if partial else team_ids[:8],
+            "elimination_team_ids": team_ids[8:9] if partial else team_ids[8:20],
         },
     )
     assert alice_prediction_response.status_code == 200
-    assert (
-        alice_prediction_response.json()["swiss_stage_prediction"]["prediction"][
-            "is_complete"
-        ]
-        is True
-    )
+    assert alice_prediction_response.json()["swiss_stage_prediction"]["prediction"][
+        "is_complete"
+    ] is (not partial)
 
     admin_view_response = client.get(
         f"/api/tma/contests/{contest_id}",
@@ -466,19 +466,33 @@ def test_general_stage_api_keeps_partial_predictions_private_and_serializes_brea
     assert alice_view_response.status_code == 200
     alice_view = alice_view_response.json()["contest"]
     own_prediction = alice_view["swiss_stage_prediction"]
-    assert own_prediction["awarded_points"] == 28
+    expected_points = 3 if partial else 28
+    assert own_prediction["awarded_points"] == expected_points
     assert own_prediction["score_breakdown"] == {
-        "correct_direct_count": 8,
-        "direct_points": 16,
-        "correct_elimination_count": 12,
-        "elimination_points": 12,
-        "total_points": 28,
+        "correct_direct_count": 1 if partial else 8,
+        "direct_points": 2 if partial else 16,
+        "correct_elimination_count": 1 if partial else 12,
+        "elimination_points": 1 if partial else 12,
+        "total_points": expected_points,
     }
     alice_history = next(
         entry
         for entry in alice_view["leaderboard"]
         if entry["participant_username"] == "alice"
     )["swiss_stage_prediction_history"]
-    assert alice_history["prediction"]["is_complete"] is True
+    assert alice_history["prediction"]["is_complete"] is (not partial)
     assert alice_history["actual_result"]["is_complete"] is True
     assert alice_history["score_breakdown"] == own_prediction["score_breakdown"]
+
+    other_view_response = client.get(
+        f"/api/tma/contests/{contest_id}", headers=build_tma_headers()
+    )
+    assert other_view_response.status_code == 200
+    other_view = other_view_response.json()["contest"]
+    assert other_view["swiss_stage_prediction"]["prediction"] is None
+    disclosed_history = next(
+        entry
+        for entry in other_view["leaderboard"]
+        if entry["participant_username"] == "alice"
+    )["swiss_stage_prediction_history"]
+    assert disclosed_history == alice_history

@@ -49,6 +49,7 @@ def test_build_tma_context_uses_chat_from_launch_token(
             "query_id": "AAEAAAE",
             "user": '{"id":123,"first_name":"Eugene","username":"evsab"}',
             "chat_type": "supergroup",
+            "chat": '{"id":-1009999999999,"type":"group","title":"Other chat"}',
             "start_param": launch_token,
         }
     )

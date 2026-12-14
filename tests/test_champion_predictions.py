@@ -806,7 +806,8 @@ def test_concurrent_champion_and_settings_changes_preserve_invariant(
             )
         }
 
-    assert sum(status == "ok" for status, _ in results.values()) == 1
+    assert results["champion"] == ("ok", "")
+    assert results["settings"][0] == "ChampionPredictionSettingsLockedError"
     with database_connection(database_path) as connection:
         row = connection.execute(
             """
@@ -817,15 +818,8 @@ def test_concurrent_champion_and_settings_changes_preserve_invariant(
             (contest_id,),
         ).fetchone()
 
-    if row["champion_team_id"] is None:
-        assert row["champion_prediction_deadline_at"] == "2031-01-01T12:00:00Z"
-        assert results["settings"] == ("ok", "")
-        assert results["champion"][0] == "ChampionUnavailableError"
-    else:
-        assert row["champion_team_id"] == spain_team_id
-        assert row["champion_prediction_deadline_at"] == FUTURE_DEADLINE
-        assert results["champion"] == ("ok", "")
-        assert results["settings"][0] == "ChampionPredictionSettingsLockedError"
+    assert row["champion_team_id"] == spain_team_id
+    assert row["champion_prediction_deadline_at"] == FUTURE_DEADLINE
 
 
 def test_complete_contest_rejects_enabled_champion_prediction_without_deadline(

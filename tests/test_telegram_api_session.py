@@ -93,6 +93,32 @@ def test_telegram_resolver_can_use_fallback_when_dns_fails() -> None:
     assert [item["host"] for item in result] == ["149.154.167.220"]
 
 
+@pytest.mark.parametrize(
+    ("family", "expected"),
+    [
+        (socket.AF_INET, ["149.154.167.220"]),
+        (socket.AF_INET6, ["2001:67c:4e8:f004::9"]),
+    ],
+)
+def test_telegram_resolver_only_adds_fallbacks_for_requested_address_family(
+    family: socket.AddressFamily, expected: list[str]
+) -> None:
+    async def resolve():
+        resolver = TelegramApiFallbackResolver(
+            fallback_ips=("149.154.167.220", "2001:67c:4e8:f004::9"),
+            resolver=StubResolver(error=OSError("DNS unavailable")),
+        )
+        try:
+            return await resolver.resolve("api.telegram.org", 443, family)
+        finally:
+            await resolver.close()
+
+    result = asyncio.run(resolve())
+
+    assert [item["host"] for item in result] == expected
+    assert all(item["family"] == family for item in result)
+
+
 def test_telegram_resolver_does_not_change_other_hosts_or_hide_dns_errors() -> None:
     dns_host = _resolved_host("example.com", "93.184.216.34")
 

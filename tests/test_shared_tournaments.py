@@ -15,13 +15,14 @@ from app.contest_service import (
     SharedTournamentManagedError,
     create_champions_league_2026_27_contest,
     create_world_cup_2026_contest,
+    get_contest_details,
     save_champion_prediction,
     save_match_prediction,
     save_match_prediction_publication_settings,
     save_swiss_stage_prediction,
     update_match_start,
 )
-from app.database import create_connection, initialize_database
+from app.database import create_connection, database_connection, initialize_database
 from app.shared_tournament_service import (
     SharedMatchConflictError,
     SharedMatchUpdateUnavailableError,
@@ -1146,8 +1147,10 @@ def test_shared_start_update_checks_deadline_after_acquiring_write_lock(
     assert unchanged.matches[0].version == match.version
 
 
+@pytest.mark.parametrize("second_contest_completed", [False, True])
 def test_shared_result_recalculates_every_contest_and_correction_changes_scores(
     tmp_path: Path,
+    second_contest_completed: bool,
 ) -> None:
     database_path = tmp_path / "predictor.db"
     initialize_database(database_path)
@@ -1214,6 +1217,15 @@ def test_shared_result_recalculates_every_contest_and_correction_changes_scores(
             predicted_advancing_team_id=shared.teams[0].id,
             now_utc=_time("2030-05-01T00:00:00Z"),
         )
+
+    if second_contest_completed:
+        # Historical linked contests can already be completed when a shared
+        # result arrives or is corrected; their local scores must still follow it.
+        with create_connection(database_path) as connection:
+            connection.execute(
+                "UPDATE contests SET is_active = 0 WHERE id = ?",
+                (contests[1][0].id,),
+            )
 
     saved = save_shared_match_result(
         database_path=database_path,
@@ -1325,6 +1337,188 @@ def test_shared_result_recalculates_every_contest_and_correction_changes_scores(
             ]
             == 0
         )
+
+
+@pytest.mark.parametrize("second_contest_completed", [False, True])
+def test_shared_result_correction_rolls_back_after_first_local_publication(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    second_contest_completed: bool,
+) -> None:
+    database_path = tmp_path / "predictor.db"
+    initialize_database(database_path)
+    shared = _create_shared_tournament(database_path)
+    match = create_shared_match(
+        database_path=database_path,
+        shared_tournament_id=shared.tournament.id,
+        home_team_id=shared.teams[0].id,
+        away_team_id=shared.teams[1].id,
+        starts_at_utc="2030-06-01T12:00:00Z",
+        best_of=None,
+        actor_telegram_user_id=OWNER_ID,
+        now_utc=_time("2029-01-01T00:00:00Z"),
+    )
+    contests = [
+        _create_contest(
+            database_path,
+            shared_tournament_id=shared.tournament.id,
+            chat_id=chat_id,
+            suffix=suffix,
+        )
+        for chat_id, suffix in ((-1001, "A"), (-1002, "B"))
+    ]
+    local_ids = _local_match_ids(database_path, match.id)
+    assert set(local_ids) == {contest.id for contest in contests}
+    for contest, chat_id in zip(contests, (-1001, -1002), strict=True):
+        save_match_prediction_publication_settings(
+            database_path=database_path,
+            telegram_chat_id=chat_id,
+            contest_id=contest.id,
+            telegram_user_id=OWNER_ID,
+            first_name="Eugene",
+            last_name="Sabir",
+            username="evsab",
+            enabled=True,
+            now_utc=_time("2030-05-01T00:00:00Z"),
+            audit_actor=AuditActor(
+                telegram_chat_id=chat_id,
+                telegram_user_id=OWNER_ID,
+                role=AuditActorRole.TELEGRAM_ADMIN,
+            ),
+        )
+        save_match_prediction(
+            database_path=database_path,
+            telegram_chat_id=chat_id,
+            contest_id=contest.id,
+            match_id=local_ids[contest.id],
+            telegram_user_id=777,
+            first_name="Участник",
+            last_name=None,
+            username=None,
+            predicted_home_score=2,
+            predicted_away_score=1,
+            predicted_advancing_team_id=shared.teams[0].id,
+            now_utc=_time("2030-05-01T00:00:00Z"),
+        )
+    saved = save_shared_match_result(
+        database_path=database_path,
+        shared_tournament_id=shared.tournament.id,
+        shared_match_id=match.id,
+        home_score=2,
+        away_score=1,
+        advancing_team_id=shared.teams[0].id,
+        expected_version=match.version,
+        actor_telegram_user_id=OWNER_ID,
+        actor_first_name="Eugene",
+        actor_last_name="Sabir",
+        actor_username="evsab",
+        now_utc=_time("2030-06-01T13:00:00Z"),
+    )
+    with database_connection(database_path) as connection:
+        if second_contest_completed:
+            connection.execute(
+                "UPDATE contests SET is_active = 0 WHERE id = ?", (contests[1].id,)
+            )
+        assert connection.execute(
+            "SELECT COUNT(*), SUM(points) FROM match_prediction_scores"
+        ).fetchone()[:] == (2, 6)
+        assert connection.execute(
+            "SELECT COUNT(*), SUM(points) FROM tie_prediction_scores"
+        ).fetchone()[:] == (2, 2)
+        assert (
+            connection.execute(
+                """
+                SELECT COUNT(*) FROM contest_publications
+                WHERE publication_type = 'match_result' AND desired_revision = 1
+                """
+            ).fetchone()[0]
+            == 2
+        )
+
+    def database_state() -> tuple[str, ...]:
+        with database_connection(database_path) as connection:
+            # Include results, versions, scores, predictions, both audit logs,
+            # and every outbox/delivery field rather than only row counts.
+            return tuple(connection.iterdump())
+
+    before = database_state()
+    original_publication = (
+        shared_tournament_service.create_or_revise_match_result_publication
+    )
+    visited_contests: list[int] = []
+
+    def fail_after_first_publication(connection, **kwargs) -> None:
+        original_publication(connection, **kwargs)
+        visited_contests.append(kwargs["contest_id"])
+        assert len(visited_contests) == 1
+        changed_contest_id = visited_contests[0]
+        assert changed_contest_id in local_ids
+        assert kwargs["match_id"] == local_ids[changed_contest_id]
+        # Prove that the fault occurs after real writes to the first copy,
+        # including score recalculation and a revised durable publication.
+        assert connection.execute(
+            """
+            SELECT home_score_final, away_score_final, version
+            FROM shared_matches WHERE id = ?
+            """,
+            (match.id,),
+        ).fetchone()[:] == (0, 1, saved.version + 1)
+        assert {
+            row["id"]: (row["home_score_final"], row["away_score_final"])
+            for row in connection.execute(
+                "SELECT id, home_score_final, away_score_final FROM matches"
+            )
+        } == {
+            local_id: (0, 1) if contest_id == changed_contest_id else (2, 1)
+            for contest_id, local_id in local_ids.items()
+        }
+        assert connection.execute(
+            "SELECT COUNT(*), SUM(points) FROM match_prediction_scores"
+        ).fetchone()[:] == (1, 3)
+        assert connection.execute(
+            "SELECT COUNT(*), SUM(points) FROM tie_prediction_scores"
+        ).fetchone()[:] == (1, 1)
+        assert {
+            row["contest_id"]: row["desired_revision"]
+            for row in connection.execute(
+                """
+                SELECT contest_id, desired_revision FROM contest_publications
+                WHERE publication_type = 'match_result'
+                """
+            )
+        } == {
+            contest.id: 2 if contest.id == changed_contest_id else 1
+            for contest in contests
+        }
+        raise RuntimeError("synthetic failure after first local publication")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            shared_tournament_service,
+            "create_or_revise_match_result_publication",
+            fail_after_first_publication,
+        )
+        with pytest.raises(
+            RuntimeError, match="^synthetic failure after first local publication$"
+        ):
+            save_shared_match_result(
+                database_path=database_path,
+                shared_tournament_id=shared.tournament.id,
+                shared_match_id=match.id,
+                home_score=0,
+                away_score=1,
+                advancing_team_id=shared.teams[1].id,
+                expected_version=saved.version,
+                actor_telegram_user_id=OWNER_ID,
+                actor_first_name="Eugene",
+                actor_last_name="Sabir",
+                actor_username="evsab",
+                now_utc=_time("2030-06-01T14:00:00Z"),
+            )
+
+    assert len(visited_contests) == 1
+    assert visited_contests[0] in local_ids
+    assert database_state() == before
 
 
 def test_shared_delete_removes_all_local_predictions_and_recreation_is_new_match(
@@ -1568,7 +1762,7 @@ def test_shared_swiss_result_is_common_but_predictions_are_per_contest(
             -1002,
         ),
     ]
-    for contest, chat_id in contests:
+    for index, (contest, chat_id) in enumerate(contests):
         save_swiss_stage_prediction(
             database_path=database_path,
             telegram_chat_id=chat_id,
@@ -1577,8 +1771,8 @@ def test_shared_swiss_result_is_common_but_predictions_are_per_contest(
             first_name="Участник",
             last_name=None,
             username=None,
-            direct_team_ids=[shared.teams[0].id],
-            elimination_team_ids=[shared.teams[1].id],
+            direct_team_ids=[shared.teams[index].id],
+            elimination_team_ids=[shared.teams[1 - index].id],
             now_utc=_time("2030-05-01T00:00:00Z"),
         )
     saved = save_shared_swiss_result(
@@ -1596,6 +1790,33 @@ def test_shared_swiss_result_is_common_but_predictions_are_per_contest(
     assert saved.swiss_stage_prediction.direct_qualifier_team_ids == (
         shared.teams[0].id,
     )
+    for index, (contest, chat_id) in enumerate(contests):
+        details = get_contest_details(
+            database_path=database_path,
+            telegram_chat_id=chat_id,
+            contest_id=contest.id,
+            telegram_user_id=777,
+            now_utc=_time("2030-06-02T00:00:00Z"),
+        )
+        stage = details.swiss_stage_prediction
+        assert stage.prediction is not None
+        assert tuple(team.id for team in stage.prediction.direct_teams) == (
+            shared.teams[index].id,
+        )
+        assert tuple(team.id for team in stage.prediction.elimination_teams) == (
+            shared.teams[1 - index].id,
+        )
+        assert stage.actual_result is not None
+        assert tuple(team.id for team in stage.actual_result.direct_teams) == (
+            shared.teams[0].id,
+        )
+        assert tuple(team.id for team in stage.actual_result.elimination_teams) == (
+            shared.teams[1].id,
+        )
+        expected_points = (4, 2)[index]
+        assert stage.awarded_points == expected_points
+        assert len(details.leaderboard) == 1
+        assert details.leaderboard[0].total_points == expected_points
     with create_connection(database_path) as connection:
         assert (
             connection.execute(

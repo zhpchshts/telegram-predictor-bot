@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from app.database import create_connection, initialize_database
+from app import database
+from app.database import create_connection, database_connection, initialize_database
 
 
 def test_initialize_database_creates_current_schema(tmp_path: Path) -> None:
@@ -160,6 +162,61 @@ def test_create_connection_configures_integrity_and_lock_waiting(
 
     assert foreign_keys_enabled == 1
     assert busy_timeout_ms == 5000
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_database_context_commits_or_rolls_back_and_closes(
+    tmp_path: Path, fail: bool
+) -> None:
+    database_path = tmp_path / "context.db"
+    with closing(create_connection(database_path)) as setup:
+        setup.execute("CREATE TABLE sample (value INTEGER)")
+        setup.commit()
+
+    def write() -> sqlite3.Connection:
+        nonlocal used_connection
+        with database_connection(database_path) as used_connection:
+            used_connection.execute("INSERT INTO sample VALUES (1)")
+            if fail:
+                raise RuntimeError("synthetic write failure")
+        return used_connection
+
+    used_connection = None
+    if fail:
+        with pytest.raises(RuntimeError, match="synthetic write failure"):
+            write()
+    else:
+        write()
+    assert used_connection is not None
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        used_connection.execute("SELECT 1")
+    with database_connection(database_path) as check:
+        assert check.execute("SELECT COUNT(*) FROM sample").fetchone()[0] == (
+            0 if fail else 1
+        )
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_initialize_database_closes_connection_on_success_and_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: bool
+) -> None:
+    opened = []
+
+    def track_connection(path: Path) -> sqlite3.Connection:
+        connection = create_connection(path)
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(database, "create_connection", track_connection)
+    if fail:
+        monkeypatch.setattr(database, "SCHEMA", "SELECT * FROM missing_table;")
+        with pytest.raises(sqlite3.OperationalError, match="missing_table"):
+            initialize_database(tmp_path / "failed.db")
+    else:
+        initialize_database(tmp_path / "initialized.db")
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        opened[0].execute("SELECT 1")
 
 
 def test_current_schema_supports_only_known_contest_templates(tmp_path: Path) -> None:

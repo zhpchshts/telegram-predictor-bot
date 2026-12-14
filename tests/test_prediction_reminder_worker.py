@@ -12,7 +12,9 @@ from aiogram.exceptions import (
     TelegramRetryAfter,
 )
 from aiogram.methods import GetChat, SendMessage
+import pytest
 
+from app import prediction_reminder_worker
 from app.audit_service import AuditActor, AuditActorRole
 from app.contest_service import create_match, create_world_cup_2026_contest
 from app.database import database_connection, initialize_database
@@ -359,6 +361,51 @@ def test_worker_does_not_retry_ambiguous_network_send(tmp_path: Path) -> None:
             "SELECT status FROM prediction_reminder_deliveries"
         ).fetchone()[0]
     assert status == "unknown"
+
+
+def test_worker_does_not_retry_accepted_send_when_receipt_was_not_stored(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database_path = tmp_path / "predictor.db"
+    _configured_due_match(database_path)
+
+    class AcceptedSender:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def send(self, _preflight: object, _part) -> int:
+            self.calls += 1
+            return 9001
+
+    sender = AcceptedSender()
+    monkeypatch.setattr(
+        prediction_reminder_worker,
+        "record_prediction_reminder_part_sent",
+        lambda **kwargs: False,
+    )
+
+    for now in (NOW, NOW + timedelta(minutes=1)):
+        asyncio.run(
+            process_due_prediction_reminders(
+                database_path=database_path,
+                preflight=StubPreflight(),
+                renderer=StubRenderer(part_count=1),
+                sender=sender,
+                now_utc=now,
+            )
+        )
+
+    assert sender.calls == 1
+    with database_connection(database_path) as connection:
+        delivery = connection.execute(
+            "SELECT status, next_attempt_at FROM prediction_reminder_deliveries"
+        ).fetchone()
+        part = connection.execute(
+            "SELECT status, telegram_message_id FROM prediction_reminder_delivery_parts"
+        ).fetchone()
+    assert tuple(delivery) == ("unknown", None)
+    assert tuple(part) == ("unknown", None)
 
 
 def test_cancellation_after_send_started_is_recorded_as_unknown(tmp_path: Path) -> None:

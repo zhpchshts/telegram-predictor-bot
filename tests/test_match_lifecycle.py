@@ -19,6 +19,12 @@ from app.contest_service import (
 )
 from app.database import create_connection, initialize_database
 from app.match_lifecycle import start_due_matches
+from app.shared_tournament_service import (
+    create_shared_match,
+    create_shared_tournament,
+    get_shared_tournament_details,
+    save_shared_tournament_teams,
+)
 from tests.support import ensure_contest_teams
 
 
@@ -240,6 +246,57 @@ def test_start_due_matches_rejects_naive_now(tmp_path: Path) -> None:
             database_path=database_path,
             now_utc=datetime(2026, 6, 11, 18, 0),
         )
+
+
+def test_global_lifecycle_starts_shared_match_once_and_scoped_read_leaves_it_alone(
+    tmp_path: Path,
+) -> None:
+    database_path = tmp_path / "shared-lifecycle.db"
+    initialize_database(database_path)
+    shared = create_shared_tournament(
+        database_path=database_path,
+        name="Historical football",
+        template_key="world_cup_2026",
+        actor_telegram_user_id=TELEGRAM_USER_ID,
+    )
+    shared = save_shared_tournament_teams(
+        database_path=database_path,
+        shared_tournament_id=shared.tournament.id,
+        team_names=["Home", "Away"],
+        expected_version=shared.tournament.version,
+        actor_telegram_user_id=TELEGRAM_USER_ID,
+    )
+    match = create_shared_match(
+        database_path=database_path,
+        shared_tournament_id=shared.tournament.id,
+        home_team_id=shared.teams[0].id,
+        away_team_id=shared.teams[1].id,
+        starts_at_utc="2026-06-11T18:00:00Z",
+        best_of=None,
+        actor_telegram_user_id=TELEGRAM_USER_ID,
+        now_utc=datetime(2026, 6, 1, tzinfo=timezone.utc),
+    )
+    assert (
+        start_due_matches(
+            database_path=database_path,
+            now_utc=datetime(2026, 6, 11, 17, 59, 59, tzinfo=timezone.utc),
+        )
+        == 0
+    )
+    assert (
+        start_due_matches(
+            database_path=database_path, contest_id=999, now_utc=MATCH_START
+        )
+        == 0
+    )
+    assert start_due_matches(database_path=database_path, now_utc=MATCH_START) == 1
+    assert start_due_matches(database_path=database_path, now_utc=MATCH_START) == 0
+    updated = get_shared_tournament_details(
+        database_path=database_path, shared_tournament_id=shared.tournament.id
+    ).matches[0]
+    assert updated.id == match.id
+    assert updated.status == "started"
+    assert updated.version == match.version + 1
 
 
 def test_get_contest_details_starts_only_requested_contest(tmp_path: Path) -> None:

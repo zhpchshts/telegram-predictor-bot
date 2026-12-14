@@ -127,6 +127,24 @@ def test_ensure_creates_exact_canonical_skeleton_and_is_idempotent(
 
     assert len(first.nodes) == CHAMPIONS_LEAGUE_BRACKET_NODE_COUNT == 23
     assert second == first
+    assert {
+        round_key: tuple(
+            node.bracket_position for node in first.nodes if node.round_key == round_key
+        )
+        for round_key in (
+            "playoff",
+            "round_of_16",
+            "quarterfinal",
+            "semifinal",
+            "final",
+        )
+    } == {
+        "playoff": tuple(range(1, 9)),
+        "round_of_16": tuple(range(1, 9)),
+        "quarterfinal": (1, 2, 3, 4),
+        "semifinal": (1, 2),
+        "final": (1,),
+    }
     assert [
         (node.round_key, node.round_name, node.node_format)
         for node in first.nodes

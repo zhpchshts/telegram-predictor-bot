@@ -119,6 +119,25 @@ def test_linked_contest_bracket_uses_local_materialized_entity_id(
         database_path=database_path,
         shared_tournament_id=shared.tournament.id,
     )
+    # Materialize another chat first: equal shared/local IDs cannot detect a
+    # serializer that accidentally sends shared IDs to participant endpoints.
+    create_champions_league_2026_27_contest(
+        database_path=database_path,
+        telegram_chat_id=-1002,
+        chat_title="Другой чат ЛЧ",
+        telegram_user_id=OWNER_ID,
+        first_name="Owner",
+        last_name=None,
+        username=None,
+        contest_name="Другие прогнозы ЛЧ",
+        idempotency_key="linked-ucl-other-chat",
+        audit_actor=AuditActor(
+            telegram_chat_id=-1002,
+            telegram_user_id=OWNER_ID,
+            role=AuditActorRole.TELEGRAM_ADMIN,
+        ),
+        shared_tournament_id=shared.tournament.id,
+    )
     contest = create_champions_league_2026_27_contest(
         database_path=database_path,
         telegram_chat_id=-1001,
@@ -194,6 +213,7 @@ def test_linked_contest_bracket_uses_local_materialized_entity_id(
     payload = tma_api._serialize_contest_details(details, database_path=database_path)
     playoff_node = payload["playoff_bracket"]["rounds"][0]["nodes"][0]
 
+    assert local_tie_id != tie.id
     assert playoff_node["entity"] == {
         "type": "two_legged_tie",
         "id": local_tie_id,
@@ -347,6 +367,8 @@ def test_manual_fixture_sync_returns_domain_conflicts_but_rejects_apply_failure(
         "conflicts": 3,
     }
     assert response["shared_tournament"]["id"] == shared.tournament.id
+    assert response["shared_tournament"]["fixture_sync"]["token_configured"] is True
+    assert "football-data-token" not in json.dumps(response)
 
     async def synchronize_with_apply_failure(
         **_kwargs,

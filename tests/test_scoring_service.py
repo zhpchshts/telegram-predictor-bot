@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from app.database import create_connection, initialize_database
 from app.scoring_service import (
     calculate_match_score_award,
@@ -84,6 +86,60 @@ def test_calculate_match_score_award_returns_none_for_incorrect_prediction() -> 
     )
 
     assert award is None
+
+
+@pytest.mark.parametrize(
+    ("predicted", "actual"),
+    [((0, 0), (0, 2)), ((0, 2), (0, 0))],
+    ids=["draw-is-not-away-win", "away-win-is-not-draw"],
+)
+def test_calculate_match_score_award_distinguishes_draw_from_away_win(
+    predicted: tuple[int, int], actual: tuple[int, int]
+) -> None:
+    award = calculate_match_score_award(
+        predicted_home_score=predicted[0],
+        predicted_away_score=predicted[1],
+        actual_home_score=actual[0],
+        actual_away_score=actual[1],
+        exact_score_points=3,
+        goal_difference_points=2,
+        outcome_points=1,
+    )
+
+    assert award is None
+
+
+@pytest.mark.parametrize("points", [(7, 11, 13), (0, 0, 0)])
+@pytest.mark.parametrize(
+    ("predicted", "actual", "expected_type", "point_index"),
+    [
+        ((1, 2), (1, 2), "exact_score", 0),
+        ((2, 3), (1, 2), "goal_difference", 1),
+        ((1, 3), (0, 1), "outcome", 2),
+    ],
+    ids=["exact-away-score", "away-goal-difference", "away-outcome"],
+)
+def test_calculate_match_score_award_uses_configured_points_and_rule_priority(
+    points: tuple[int, int, int],
+    predicted: tuple[int, int],
+    actual: tuple[int, int],
+    expected_type: str,
+    point_index: int,
+) -> None:
+    # Category priority is fixed even if lower-priority rewards are larger.
+    award = calculate_match_score_award(
+        predicted_home_score=predicted[0],
+        predicted_away_score=predicted[1],
+        actual_home_score=actual[0],
+        actual_away_score=actual[1],
+        exact_score_points=points[0],
+        goal_difference_points=points[1],
+        outcome_points=points[2],
+    )
+
+    assert award is not None
+    assert award.score_type == expected_type
+    assert award.points == points[point_index]
 
 
 def test_calculate_series_score_award_returns_two_points_for_exact_score() -> None:

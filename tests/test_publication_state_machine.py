@@ -539,6 +539,12 @@ def test_missing_message_is_replaced(tmp_path: Path) -> None:
     claim = _revise_and_claim(database_path, contest_id)
 
     class MissingMessageBot(RecordingBot):
+        async def send_rich_message(
+            self, chat_id: int, *, rich_message: InputRichMessage
+        ) -> SentMessage:
+            await super().send_rich_message(chat_id, rich_message=rich_message)
+            return SentMessage(2000)
+
         async def edit_message_text(self, *args, **kwargs) -> bool:
             raise TelegramBadRequest(
                 method=SendMessage(chat_id=-1001, text="x"),
@@ -556,10 +562,15 @@ def test_missing_message_is_replaced(tmp_path: Path) -> None:
     )
     assert len(bot.sent) == 1
     with database_connection(database_path) as connection:
-        message_id = connection.execute(
-            "SELECT telegram_message_id FROM contest_publication_messages"
-        ).fetchone()[0]
-    assert message_id == 1000
+        saved = connection.execute(
+            "SELECT telegram_message_id, content_text, content_hash "
+            "FROM contest_publication_messages"
+        ).fetchone()
+    assert tuple(saved) == (
+        2000,
+        "replacement",
+        hashlib.sha256(b"replacement").hexdigest(),
+    )
 
 
 def test_multipart_shrink_deletes_extra_part(tmp_path: Path) -> None:

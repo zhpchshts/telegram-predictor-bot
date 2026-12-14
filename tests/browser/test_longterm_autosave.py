@@ -205,6 +205,46 @@ def test_retry_after_lost_response_confirms_one_persisted_prediction(browser_app
     assert app.refresh_contest()["leaderboard"][0][counter] == 1
 
 
+@pytest.mark.parametrize("kind", ["champion", "stage", "tie"])
+@pytest.mark.parametrize("reply", ["different-choice", "missing-prediction"])
+def test_invalid_success_response_requires_retry_of_the_selected_choice(
+    browser_app, kind, reply
+):
+    app = browser_app
+    path, form, choices = _prepare_choice(app, kind)
+    pending = app.hold_next(path, persist=True)
+    _choose(form, kind, choices, 0)
+    app.advance()
+    pending.wait()
+    # Start with the real API response, then corrupt only its acknowledgement.
+    # HTTP success alone cannot confirm the choice currently shown in the form.
+    response = pending.response.json()
+    if reply == "missing-prediction":
+        container = response["swiss_stage_prediction"] if kind == "stage" else response
+        container["prediction"] = None
+    elif kind == "champion":
+        response["prediction"] = choices[1]
+    elif kind == "tie":
+        response["prediction"]["advancing_team_id"] = choices[1]["id"]
+    else:
+        selection = response["swiss_stage_prediction"]["prediction"]
+        selection["elimination_teams"] = selection["direct_teams"]
+        selection["direct_teams"] = []
+    pending.respond(json=response)
+
+    _expect(form.locator(".form-message")).to_have_attribute("data-save-state", "error")
+    _expect(form.locator(".form-message")).to_contain_text("некорректный ответ")
+    app.advance()
+    assert len(app.saves(path)) == 1
+    assert _stored_choice(app, kind) == _expected_choice(kind, choices, 0)
+
+    form.get_by_role("button", name="Повторить сохранение", exact=True).click()
+    _expect(form.locator(".form-message")).to_have_attribute("data-save-state", "saved")
+    assert _stored_choice(app, kind) == _expected_choice(kind, choices, 0)
+    assert len(app.saves(path)) == 2
+    assert app.saves(path)[1].payload == app.saves(path)[0].payload
+
+
 def test_clearing_initial_stage_choice_after_lost_response_leaves_no_prediction(
     browser_app,
 ):

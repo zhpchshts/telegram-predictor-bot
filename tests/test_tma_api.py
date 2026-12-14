@@ -186,6 +186,7 @@ def configure_test_environment(
     *,
     monkeypatch,
     database_path: Path,
+    enable_historical_templates: bool = True,
 ) -> None:
     monkeypatch.setenv("BOT_TOKEN", BOT_TOKEN)
     monkeypatch.setenv(
@@ -193,11 +194,12 @@ def configure_test_environment(
         "ZhpchshtsPredictorBot",
     )
     monkeypatch.setenv("DATABASE_PATH", str(database_path))
-    monkeypatch.setattr(
-        tma_api,
-        "CREATABLE_TEMPLATE_KEYS",
-        tma_api.SUPPORTED_TEMPLATE_KEYS,
-    )
+    if enable_historical_templates:
+        monkeypatch.setattr(
+            tma_api,
+            "CREATABLE_TEMPLATE_KEYS",
+            tma_api.SUPPORTED_TEMPLATE_KEYS,
+        )
 
 
 def build_context_init_data() -> str:
@@ -2767,11 +2769,7 @@ def test_production_template_catalog_contains_only_current_champions_league(
     configure_test_environment(
         monkeypatch=monkeypatch,
         database_path=database_path,
-    )
-    monkeypatch.setattr(
-        tma_api,
-        "CREATABLE_TEMPLATE_KEYS",
-        frozenset({"champions_league_2026_27"}),
+        enable_historical_templates=False,
     )
     monkeypatch.setenv("SHARED_TOURNAMENT_ADMIN_IDS", "123")
     client = TestClient(create_app())
@@ -2811,8 +2809,8 @@ def test_create_contest_rejects_retired_template_without_writes(
     configure_test_environment(
         monkeypatch=monkeypatch,
         database_path=database_path,
+        enable_historical_templates=False,
     )
-    monkeypatch.setattr(tma_api, "CREATABLE_TEMPLATE_KEYS", frozenset())
     client = TestClient(create_app())
 
     response = client.post(
@@ -2886,8 +2884,8 @@ def test_create_shared_tournament_rejects_retired_template_without_writes(
     configure_test_environment(
         monkeypatch=monkeypatch,
         database_path=database_path,
+        enable_historical_templates=False,
     )
-    monkeypatch.setattr(tma_api, "CREATABLE_TEMPLATE_KEYS", frozenset())
     monkeypatch.setenv("SHARED_TOURNAMENT_ADMIN_IDS", "123")
     client = TestClient(create_app())
 

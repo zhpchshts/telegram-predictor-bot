@@ -82,7 +82,10 @@ def test_migration_preserves_publications_and_expands_allowed_types(
         connection.row_factory = sqlite3.Row
         preserved = connection.execute(
             """
-            SELECT publication.publication_type, message.telegram_message_id
+            SELECT publication.publication_type, message.telegram_message_id,
+                   publication.delivery_status, publication.desired_revision,
+                   publication.settled_revision, message.content_hash,
+                   message.content_text
             FROM contest_publications AS publication
             JOIN contest_publication_messages AS message
                 ON message.publication_id = publication.id
@@ -117,6 +120,11 @@ def test_migration_preserves_publications_and_expands_allowed_types(
     assert dict(preserved) == {
         "publication_type": "contest_completed",
         "telegram_message_id": 123,
+        "delivery_status": "published",
+        "desired_revision": 1,
+        "settled_revision": 1,
+        "content_hash": "hash",
+        "content_text": "text",
     }
     assert dict(swiss_predictions) == {
         "desired_action": "withdraw",

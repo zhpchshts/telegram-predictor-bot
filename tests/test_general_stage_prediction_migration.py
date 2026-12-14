@@ -244,8 +244,57 @@ def test_migration_adds_policy_backfills_cl_and_preserves_data(
     _insert_prediction(database_path, direct_count=3, elimination_count=4)
     _insert_exact_linked_result(database_path)
 
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            """
+            UPDATE swiss_stage_predictions
+            SET submitted_at = '2026-03-02', updated_at = '2026-03-03'
+            WHERE id = 40
+            """
+        )
+        connection.execute(
+            """
+            UPDATE swiss_stage_results
+            SET submitted_at = '2026-03-04', updated_at = '2026-03-05'
+            WHERE contest_id = 10
+            """
+        )
+
+    expected_historical_rows = {
+        "swiss_stage_predictions": [(40, 10, 123, "2026-03-02", "2026-03-03")],
+        "swiss_stage_prediction_selections": [
+            (40, 10, 1, "direct"),
+            (40, 10, 2, "direct"),
+            (40, 10, 3, "direct"),
+            (40, 10, 9, "elimination"),
+            (40, 10, 10, "elimination"),
+            (40, 10, 11, "elimination"),
+            (40, 10, 12, "elimination"),
+        ],
+        "swiss_stage_results": [(10, "2026-03-04", "2026-03-05")],
+        "swiss_stage_result_selections": [
+            *[(10, team_id, "direct") for team_id in range(1, 9)],
+            *[(10, team_id, "elimination") for team_id in range(9, 21)],
+        ],
+        "shared_swiss_stage_result_selections": [
+            *[(20, team_id, "direct") for team_id in range(1, 9)],
+            *[(20, team_id, "elimination") for team_id in range(9, 21)],
+        ],
+        "contest_shared_tournaments": [(10, 20)],
+        "event_log": [(30, "unchanged", "2026-03-01")],
+    }
+
+    def assert_historical_rows_preserved() -> None:
+        with sqlite3.connect(database_path) as connection:
+            for table_name, expected_rows in expected_historical_rows.items():
+                rows = connection.execute(f"SELECT * FROM {table_name}").fetchall()
+                assert sorted(rows) == expected_rows, table_name
+
+    assert_historical_rows_preserved()
     first_report = migrate_database(database_path)
+    assert_historical_rows_preserved()
     second_report = migrate_database(database_path)
+    assert_historical_rows_preserved()
 
     with sqlite3.connect(database_path) as connection:
         connection.row_factory = sqlite3.Row

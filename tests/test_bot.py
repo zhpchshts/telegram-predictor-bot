@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from aiogram.enums import ChatType
+import pytest
 
 from app.bot import create_dispatcher
 from app.config import Settings
@@ -87,3 +88,27 @@ def test_app_command_uses_default_button_text_for_new_chat(tmp_path: Path) -> No
 
     reply_markup = message.answer.await_args.kwargs["reply_markup"]
     assert reply_markup.inline_keyboard[0][0].text == "Открыть Клевер"
+
+
+@pytest.mark.parametrize("chat_type", [ChatType.PRIVATE, ChatType.CHANNEL])
+def test_app_command_in_non_group_chat_explains_group_entry_without_button(
+    tmp_path: Path, chat_type: ChatType
+) -> None:
+    database_path = tmp_path / "predictor.db"
+    initialize_database(database_path)
+    dispatcher = create_dispatcher(_settings(database_path))
+    handler = next(
+        item.callback
+        for item in dispatcher.sub_routers[0].observers["message"].handlers
+        if item.callback.__name__ == "handle_app"
+    )
+    message = SimpleNamespace(
+        chat=SimpleNamespace(id=123, type=chat_type, title="Not a group"),
+        answer=AsyncMock(),
+    )
+
+    asyncio.run(handler(message))
+
+    message.answer.assert_awaited_once()
+    assert "группового чата" in message.answer.await_args.args[0]
+    assert "reply_markup" not in message.answer.await_args.kwargs

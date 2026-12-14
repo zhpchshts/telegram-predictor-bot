@@ -1234,6 +1234,87 @@ def test_save_match_prediction_rejects_match_at_or_after_start(
     assert predictions_count == 0
 
 
+@pytest.mark.parametrize("operation", ["prediction", "result"])
+@pytest.mark.parametrize("has_existing_value", [False, True])
+@pytest.mark.parametrize(
+    ("home_score", "away_score", "advancer", "error_message"),
+    [
+        (2, 1, "away", "должен совпадать с победителем по счёту"),
+        (1, 2, "home", "должен совпадать с победителем по счёту"),
+        (1, 1, "missing", "должен быть одной из команд матча"),
+        (1, 1, "unrelated", "должен быть одной из команд матча"),
+    ],
+)
+def test_single_football_match_rejects_invalid_advancer_without_writes(
+    tmp_path: Path,
+    operation: str,
+    has_existing_value: bool,
+    home_score: int,
+    away_score: int,
+    advancer: str,
+    error_message: str,
+) -> None:
+    database_path = tmp_path / "predictor.db"
+    initialize_database(database_path)
+    contest = create_champions_league_contest(database_path=database_path).contest
+    match = create_test_match(
+        database_path=database_path,
+        contest_id=contest.id,
+    ).match
+    (unrelated_team_id,) = ensure_contest_teams(
+        database_path,
+        contest_id=contest.id,
+        names=("Третья команда",),
+    )
+    advancing_team_id = {
+        "home": match.home_team_id,
+        "away": match.away_team_id,
+        "missing": None,
+        "unrelated": unrelated_team_id,
+    }[advancer]
+
+    if has_existing_value or operation == "result":
+        save_test_prediction(
+            database_path=database_path,
+            contest_id=contest.id,
+            match_id=match.id,
+            predicted_advancing_team_id=match.home_team_id,
+        )
+    if has_existing_value and operation == "result":
+        save_test_result(
+            database_path=database_path,
+            contest_id=contest.id,
+            match_id=match.id,
+            advancing_team_id=match.home_team_id,
+        )
+
+    with create_connection(database_path) as connection:
+        before = tuple(connection.iterdump())
+
+    with pytest.raises(ValueError, match=error_message):
+        if operation == "prediction":
+            save_test_prediction(
+                database_path=database_path,
+                contest_id=contest.id,
+                match_id=match.id,
+                predicted_home_score=home_score,
+                predicted_away_score=away_score,
+                predicted_advancing_team_id=advancing_team_id,
+            )
+        else:
+            save_test_result(
+                database_path=database_path,
+                contest_id=contest.id,
+                match_id=match.id,
+                home_score=home_score,
+                away_score=away_score,
+                advancing_team_id=advancing_team_id,
+            )
+
+    with create_connection(database_path) as connection:
+        assert tuple(connection.iterdump()) == before
+
+
 def test_save_match_result_creates_corrects_recalculates_scores_and_writes_events(
     tmp_path: Path,
 ) -> None:

@@ -136,7 +136,7 @@ def test_migration_preserves_existing_data_and_expands_schema(tmp_path: Path) ->
         ).fetchone()
         match = connection.execute("SELECT id, best_of FROM matches").fetchone()
         competition = connection.execute(
-            "SELECT id, name, competition_type FROM competitions"
+            "SELECT id, name, competition_type, season FROM competitions"
         ).fetchone()
 
         connection.execute(
@@ -159,7 +159,7 @@ def test_migration_preserves_existing_data_and_expands_schema(tmp_path: Path) ->
 
         assert contest == (1, "World Cup", "world_cup_2026")
         assert match == (1, None)
-        assert competition == (1, "World Cup", "world_cup")
+        assert competition == (1, "World Cup", "world_cup", "2026")
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
         assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:

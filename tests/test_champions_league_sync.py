@@ -118,8 +118,8 @@ def _playoff_snapshot(*, finished: bool = False) -> FootballDataKnockoutSnapshot
         second_score = ExternalMatchScore(
             regular_home=1,
             regular_away=0,
-            extra_time_home=0,
-            extra_time_away=0,
+            extra_time_home=1,
+            extra_time_away=1,
             penalty_home=5,
             penalty_away=4,
             winner_external_team_id="20",
@@ -1048,7 +1048,7 @@ def test_database_backend_materializes_idempotently_and_saves_strict_90_results(
     assert (
         tie.second_leg_extra_time_home_score,
         tie.second_leg_extra_time_away_score,
-    ) == (0, 0)
+    ) == (1, 1)
     assert (tie.second_leg_home_penalty_score, tie.second_leg_away_penalty_score) == (
         5,
         4,
@@ -1132,8 +1132,10 @@ def test_database_backend_materializes_idempotently_and_saves_strict_90_results(
     assert (unchanged.first_leg.home_score, unchanged.first_leg.away_score) == (2, 1)
 
 
+@pytest.mark.parametrize("extra_time_goals", [0, 1])
 def test_database_backend_final_saves_90_score_winner_and_champion_fanout(
     tmp_path: Path,
+    extra_time_goals: int,
 ) -> None:
     database_path = tmp_path / "ucl-final.db"
     tournament_id = _create_enabled_tournament(database_path)
@@ -1213,8 +1215,8 @@ def test_database_backend_final_saves_90_score_winner_and_champion_fanout(
     final_score = ExternalMatchScore(
         regular_home=1,
         regular_away=1,
-        extra_time_home=0,
-        extra_time_away=0,
+        extra_time_home=extra_time_goals,
+        extra_time_away=extra_time_goals,
         penalty_home=5,
         penalty_away=4,
         winner_external_team_id="10",
